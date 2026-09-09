@@ -6,6 +6,10 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   test-build:
     name: Test and upload to Codecov
@@ -27,3 +31,7 @@ jobs:
 
     - name: Upload the coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        use_oidc: true
+        # Fatal only on a push to main; a Codecov outage must not block a pull request.
+        fail_ci_if_error: ${{ github.event_name == 'push' }}
