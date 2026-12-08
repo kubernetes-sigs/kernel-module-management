@@ -1,8 +1,8 @@
-FROM alpine:3.24 as ksource
+FROM alpine:3.25 as ksource
 
 RUN ["apk", "add", "linux-virt-dev"]
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 COPY --from=ksource /usr/src/linux-headers-*-virt/scripts/sign-file /usr/local/bin/sign-file
 
