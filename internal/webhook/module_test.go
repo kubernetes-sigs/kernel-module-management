@@ -629,6 +629,106 @@ var _ = Describe("ValidateCreate", func() {
 	})
 })
 
+var _ = Describe("ModuleValidator_validateNamespace", func() {
+	ctx := context.Background()
+	key := ctrlclient.ObjectKey{Namespace: "operator", Name: "custom-kmm-config"}
+	var (
+		reader    *client.MockClient
+		validator *ModuleValidator
+		mod       *kmmv1beta1.Module
+	)
+
+	BeforeEach(func() {
+		reader = client.NewMockClient(gomock.NewController(GinkgoT()))
+		validator = NewModuleValidator(GinkgoLogr, &version.KubeVersion{Major: 1, Minor: 34}, nil)
+		validator.configReader = reader
+		validator.configMap = key
+		mod = validModule.DeepCopy()
+		mod.Name, mod.Namespace = "driver", "hardware"
+	})
+
+	expectGet := func() *gomock.Call {
+		return reader.EXPECT().Get(ctx, key, gomock.AssignableToTypeOf(&v1.ConfigMap{}))
+	}
+	expectConfig := func(yaml string) {
+		expectGet().SetArg(2, v1.ConfigMap{Data: map[string]string{"controller_config.yaml": yaml}})
+	}
+
+	It("reads the current operator ConfigMap once per create or update", func() {
+		missing := apierrors.NewNotFound(v1.Resource("configmaps"), key.Name)
+		expectGet().Return(missing)
+		_, err := validator.ValidateCreate(ctx, mod)
+		Expect(err).NotTo(HaveOccurred())
+
+		expectConfig("allowedNamespaces: [drivers, hardware-extra]")
+		_, err = validator.ValidateCreate(ctx, mod)
+		Expect(err).To(MatchError(ContainSubstring(`namespace "hardware" is not in KMM's allowedNamespaces`)))
+
+		expectConfig("allowedNamespaces: [drivers, hardware]")
+		_, err = validator.ValidateUpdate(ctx, mod, mod.DeepCopy())
+		Expect(err).NotTo(HaveOccurred())
+
+		expectConfig("allowedNamespaces: [drivers]")
+		_, err = validator.ValidateUpdate(ctx, mod, mod.DeepCopy())
+		Expect(err).To(MatchError(ContainSubstring("allowedNamespaces")))
+
+		expectGet().Return(missing)
+		_, err = validator.ValidateUpdate(ctx, mod, mod.DeepCopy())
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	DescribeTable("allows all namespaces when the list is empty or omitted", func(yaml string) {
+		expectConfig(yaml)
+		_, err := validator.ValidateCreate(ctx, mod)
+		Expect(err).NotTo(HaveOccurred())
+	},
+		Entry("omitted", "webhookPort: 9443"),
+		Entry("empty", "allowedNamespaces: []"),
+		Entry("null", "allowedNamespaces:"),
+	)
+
+	It("still validates the Module spec in an allowed namespace", func() {
+		expectConfig("allowedNamespaces: [hardware]")
+		mod.Spec.ModuleLoader.Container.KernelMappings[0].Regexp = "*-invalid-regexp"
+		_, err := validator.ValidateCreate(ctx, mod)
+		Expect(err).To(MatchError(ContainSubstring("failed to validate kernel mappings")))
+	})
+
+	It("rejects writes when the override cannot be read or decoded", func() {
+		expectGet().Return(fmt.Errorf("API unavailable"))
+		_, err := validator.ValidateCreate(ctx, mod)
+		Expect(apierrors.IsInternalError(err)).To(BeTrue())
+
+		expectGet().SetArg(2, v1.ConfigMap{})
+		_, err = validator.ValidateCreate(ctx, mod)
+		Expect(apierrors.IsInternalError(err)).To(BeTrue())
+
+		expectConfig("allowedNamespaces: [")
+		_, err = validator.ValidateUpdate(ctx, mod, mod.DeepCopy())
+		Expect(apierrors.IsInternalError(err)).To(BeTrue())
+
+		expectConfig("allowedNamespaces: [hardware]")
+		_, err = validator.ValidateCreate(ctx, mod)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("blocks finalizer removal until the namespace is allowed again", func() {
+		now := metav1.Now()
+		mod.DeletionTimestamp = &now
+		mod.Finalizers = []string{constants.ModuleFinalizer}
+		updated := mod.DeepCopy()
+		updated.Finalizers = nil
+
+		expectConfig("allowedNamespaces: [drivers]")
+		_, err := validator.ValidateUpdate(ctx, mod, updated)
+		Expect(err).To(MatchError(ContainSubstring(`namespace "hardware" is not in KMM's allowedNamespaces`)))
+
+		expectConfig("allowedNamespaces: [drivers, hardware]")
+		_, err = validator.ValidateUpdate(ctx, mod, updated)
+		Expect(err).NotTo(HaveOccurred())
+	})
+})
+
 var _ = Describe("validateDeviceClassOwnership", func() {
 	var (
 		ctrl *gomock.Controller

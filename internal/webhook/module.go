@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/go-logr/logr"
 	kmmv1beta1 "github.com/kubernetes-sigs/kernel-module-management/api/v1beta1"
+	"github.com/kubernetes-sigs/kernel-module-management/internal/config"
 	"github.com/kubernetes-sigs/kernel-module-management/internal/constants"
 	"github.com/kubernetes-sigs/kernel-module-management/internal/controllers"
 	"github.com/kubernetes-sigs/kernel-module-management/internal/version"
@@ -47,16 +49,22 @@ import (
 const maxCombinedLength = 41
 
 type ModuleValidator struct {
-	client      client.Client
-	logger      logr.Logger
-	kubeVersion *version.KubeVersion
+	client       client.Client
+	configReader client.Reader
+	configMap    types.NamespacedName
+	logger       logr.Logger
+	kubeVersion  *version.KubeVersion
 }
 
 func NewModuleValidator(logger logr.Logger, kubeVersion *version.KubeVersion, clnt client.Client) *ModuleValidator {
 	return &ModuleValidator{client: clnt, logger: logger, kubeVersion: kubeVersion}
 }
 
-func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager) error {
+func (m *ModuleValidator) SetupWebhookWithManager(mgr ctrl.Manager, configMap types.NamespacedName) error {
+	// Read the latest override directly without starting a ConfigMap informer.
+	m.configReader = mgr.GetAPIReader()
+	m.configMap = configMap
+
 	// controller-runtime will set the path to `validate-<group>-<version>-<resource> so we
 	// need to make sure it is set correctly in the +kubebuilder annotation below.
 	return ctrl.NewWebhookManagedBy(mgr).
@@ -75,6 +83,10 @@ func (m *ModuleValidator) ValidateCreate(ctx context.Context, obj runtime.Object
 	}
 
 	m.logger.Info("Validating Module creation", "name", mod.Name, "namespace", mod.Namespace)
+
+	if err := m.validateNamespace(ctx, mod.Namespace); err != nil {
+		return nil, err
+	}
 
 	warnings, err := validateModule(mod, m.kubeVersion)
 	if err != nil {
@@ -99,6 +111,10 @@ func (m *ModuleValidator) ValidateUpdate(ctx context.Context, oldObj, newObj run
 	}
 
 	m.logger.Info("Validating Module update", "name", oldMod.Name, "namespace", oldMod.Namespace)
+
+	if err := m.validateNamespace(ctx, newMod.Namespace); err != nil {
+		return nil, err
+	}
 
 	if oldObj != nil && oldMod.Spec.ModuleLoader != nil && newMod.Spec.ModuleLoader != nil {
 		if (oldMod.Spec.ModuleLoader.Container.Version == "" && newMod.Spec.ModuleLoader.Container.Version != "") ||
@@ -141,6 +157,22 @@ func (m *ModuleValidator) ValidateUpdate(ctx context.Context, oldObj, newObj run
 // ValidateDelete implements webhook.Validator so a webhook will be registered for the type
 func (m *ModuleValidator) ValidateDelete(ctx context.Context, obj runtime.Object) (admission.Warnings, error) {
 	return nil, NotImplemented
+}
+
+func (m *ModuleValidator) validateNamespace(ctx context.Context, namespace string) error {
+	// The hub reuses Module validation for the embedded spec of a cluster-scoped ManagedClusterModule.
+	if m.configReader == nil {
+		return nil
+	}
+	allowed, err := config.ReadAllowedNamespaces(ctx, m.configReader, m.configMap)
+	if err != nil {
+		m.logger.Error(err, "Cannot read allowedNamespaces", "configMap", m.configMap)
+		return apierrors.NewInternalError(fmt.Errorf("cannot read allowedNamespaces from ConfigMap %s", m.configMap))
+	}
+	if len(allowed) != 0 && !slices.Contains(allowed, namespace) {
+		return fmt.Errorf("namespace %q is not in KMM's allowedNamespaces", namespace)
+	}
+	return nil
 }
 
 // validateDeviceClassOwnership rejects a Module whose spec.dra.deviceClasses names a

@@ -71,6 +71,7 @@ var _ = Describe("overrideConfigFromCM", func() {
 			},
 			Data: map[string]string{
 				configKey: `
+allowedNamespaces: [drivers, hardware-team]
 healthProbeBindAddress: ":9090"
 webhookPort: 1234
 leaderElection:
@@ -93,6 +94,7 @@ worker:
 		cfg := &Config{}
 		err := ch.overrideConfigFromCM(cm, cfg)
 		Expect(err).NotTo(HaveOccurred())
+		Expect(cfg.AllowedNamespaces).To(Equal([]string{"drivers", "hardware-team"}))
 		Expect(cfg.HealthProbeBindAddress).To(Equal(":9090"))
 		Expect(cfg.WebhookPort).To(Equal(1234))
 		Expect(cfg.LeaderElection.ResourceID).To(Equal("some-id"))
@@ -257,6 +259,11 @@ someUnknownField: true
 		err := ch.decodeStrictYAMLIntoConfig(yamlData, cfg)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("field someUnknownField not found"))
+	})
+
+	It("rejects invalid namespace names instead of treating them as patterns", func() {
+		err := ch.decodeStrictYAMLIntoConfig([]byte("allowedNamespaces: [drivers, 'team-*']"), &Config{})
+		Expect(err).To(MatchError(ContainSubstring(`invalid namespace "team-*" in allowedNamespaces`)))
 	})
 
 	It("should return error on invalid field type", func() {

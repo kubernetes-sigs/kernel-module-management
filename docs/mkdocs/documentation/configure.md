@@ -1,8 +1,8 @@
 # Configuring
 
-KMM is configured out of the box with sensible defaults.
-To modify any setting, create a `ConfigMap` with name of `kmm-operator-manager-config` in the operator namespace with 
-the relevant data and restart the controller with the following command:
+To override KMM defaults, create or edit the `kmm-operator-manager-config` ConfigMap in the operator namespace.
+Changes to `allowedNamespaces` take effect on the next Module admission request without a pod restart.
+For other settings, restart the controller after updating the ConfigMap.
 
 ```shell
 kubectl delete pod -n "$namespace" -l app.kubernetes.io/component=kmm
@@ -29,6 +29,31 @@ in the KMM-hub controller's namespace.
 
 
 ## Reference
+
+#### `allowedNamespaces`
+
+Use this optional list to restrict where users can create or update a `Module`. For example, to allow
+only the `drivers` and `hardware-team` namespaces, add this setting under `controller_config.yaml`.
+
+```yaml
+allowedNamespaces:
+  - drivers
+  - hardware-team
+```
+
+Use exact namespace names. Choose namespaces where you trust users with Module write access to manage
+drivers on nodes. The list does not grant any Kubernetes permissions. Restrict who can change or delete
+the operator ConfigMap, since anyone with that access can remove the restriction.
+
+The Module webhook reads the ConfigMap in the operator namespace on each create or update. If the ConfigMap
+or field is absent, or the list is empty, all namespaces are allowed. If the webhook cannot read or parse
+the configuration, it rejects writes until the problem is fixed.
+
+When a namespace is outside a nonempty list, the webhook blocks all Module creates and updates there,
+including updates that remove finalizers. Finish deleting any Modules you want to remove before excluding
+their namespace. If a Module is stuck in `Terminating`, add its namespace back until deletion finishes.
+
+On managed clusters, include the namespace where the hub creates Modules on the spoke.
 
 #### `healthProbeBindAddress`
 
