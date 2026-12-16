@@ -14,6 +14,7 @@ import (
 	"github.com/kubernetes-sigs/kernel-module-management/internal/webhook/hub"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2/textlogger"
@@ -95,7 +96,9 @@ func main() {
 
 		setupLogger.Info("Detected Kubernetes version", "major", kubeVersion.Major, "minor", kubeVersion.Minor)
 
-		if err = webhook.NewModuleValidator(logger, &kubeVersion, mgr.GetClient()).SetupWebhookWithManager(mgr); err != nil {
+		configMap := types.NamespacedName{Namespace: operatorNamespace, Name: userConfigMapName}
+		validator := webhook.NewModuleValidator(logger, &kubeVersion, mgr.GetClient())
+		if err = validator.SetupWebhookWithManager(mgr, configMap); err != nil {
 			cmd.FatalError(setupLogger, err, "unable to create webhook", "webhook", "ModuleValidator")
 		}
 	}
